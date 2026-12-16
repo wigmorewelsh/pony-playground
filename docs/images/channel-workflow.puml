@@ -1,0 +1,35 @@
+@startuml
+hide footbox
+autonumber
+
+actor Publisher
+participant "Channel actor" as Channel
+participant "Worker A" as WorkerA
+participant "Worker B" as WorkerB
+participant "Future / promise" as Promise
+
+Publisher -> Channel: enqueue(work item, completion promise)
+Channel --> Publisher: accepted
+Publisher -> Channel: enqueue(other work item, completion promise)
+Channel --> Publisher: accepted
+
+par Worker A takes a batch
+  WorkerA -> Channel: take_batch(max_items)
+  Channel --> WorkerA: [item 1 + promise, item 2 + promise]
+else Worker B takes a batch
+  WorkerB -> Channel: take_batch(max_items)
+  Channel --> WorkerB: [item 3 + promise]
+end
+
+par Complete first batch
+  WorkerA -> WorkerA: perform work for items
+  WorkerA -> Promise: complete(item 1 result)
+  WorkerA -> Promise: complete(item 2 result)
+else Complete second batch
+  WorkerB -> WorkerB: perform work for item
+  WorkerB -> Promise: complete(item 3 result)
+end
+
+Promise --> Publisher: completion results become available
+Publisher -> Publisher: wait for required promises
+@enduml
