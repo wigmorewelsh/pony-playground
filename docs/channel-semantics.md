@@ -67,9 +67,9 @@ The initial channel is multi-producer, multi-consumer, FIFO work distribution: e
 
 ### Writes and backpressure
 
-When capacity is available, a write is accepted and queued. When full, the default policy is to retain the pending write request and accept it when a read frees capacity. The producer receives its acceptance reply only when the item enters the bounded queue. This makes backpressure observable without blocking an actor's thread.
+When capacity is available, a write is accepted and queued. When full, the write is rejected with a `full` result; the channel does not retain an extra queue of blocked writes. This keeps the queue's configured capacity as the channel's work-item bound and lets the publisher apply its own retry or pacing policy. The write acknowledgement confirms that the item entered the queue, not that a worker processed it.
 
-A non-blocking `try_write` variant should return an immediate result: accepted or full/closed. Drop policies are not part of the initial API; callers should not lose work silently. The channel must define a maximum number of pending write requests, or another way to bound memory while writers are waiting. If pending writers are bounded, writes beyond that limit must receive an explicit `full`/rejected result rather than being silently dropped.
+A future asynchronous `write_wait` operation could retain a bounded set of pending writes and accept them as reads free capacity. It is not part of this initial API. Drop policies are not included; callers receive an explicit full or closed result rather than losing work silently.
 
 ### Reads and batching
 
@@ -81,7 +81,7 @@ A consumer can issue another batch read after processing the returned batch. The
 
 ### Completion and closure
 
-The sender handle can request closure once. Closure rejects later writes, wakes pending readers when no more items can arrive, and allows already accepted queued items to drain. Readers observe the terminal result only after the queue is empty. Pending writes that have not been accepted when closure takes effect receive a closed result.
+The sender handle can request closure once. Closure rejects later writes, wakes pending readers when no more items can arrive, and allows already accepted queued items to drain. Readers observe the terminal result only after the queue is empty. There are no pending writes in this API to reject on close.
 
 Because sender handles may be copied, dropping one handle cannot safely mean global closure unless the API tracks handle lifetime. The first version uses explicit `close`; it does not infer closure from a single sender disappearing. Closing is idempotent and subsequent close requests report that the channel is already closed or succeed as no-ops; the exact reply can be chosen during implementation.
 
@@ -97,7 +97,7 @@ Actor termination and lost reply recipients are lifecycle concerns; they must no
 
 ### Implementation and tests
 
-The channel implementation is in [`channel/work_writer.pony`](../channel/work_writer.pony), and the current PonyTest suite is in [`test/channel.pony`](../test/channel.pony). It covers FIFO batch delivery, writes waiting for capacity, close-and-drain behavior, invalid batch sizes, and a 20,000-item run with four workers. The channel actor exposes separate read and write capabilities; publishers receive `WorkWrite`, while workers receive `WorkRead`.
+The channel implementation is in [`channel/work_writer.pony`](../channel/work_writer.pony), and the PonyTest suite is in [`test/channel.pony`](../test/channel.pony). It covers FIFO batch delivery, full-write rejection, close-and-drain behavior, invalid batch sizes, and a 20,000-item run with four workers. The channel actor exposes separate read and write capabilities; publishers receive `WorkWrite`, while workers receive `WorkRead`. The channel delegates bounded FIFO storage to [`collections/bounded_ring_buffer.pony`](../collections/bounded_ring_buffer.pony).
 
 The suite can be compiled and run directly from the repository root with:
 
