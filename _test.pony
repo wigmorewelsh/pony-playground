@@ -4,6 +4,7 @@ use collection_tests = "test/collections"
 use broadcast_tests = "test/broadcast"
 use ivar_tests = "test/ivar"
 use mvar_tests = "test/mvar"
+use ask_tests = "test/ask"
 
 actor Main is TestList
   new create(env: Env) =>
@@ -18,3 +19,4 @@ actor Main is TestList
     broadcast_tests.Main.make().tests(test)
     ivar_tests.Main.make().tests(test)
     mvar_tests.Main.make().tests(test)
+    ask_tests.Main.make().tests(test)
