@@ -3,6 +3,33 @@ use "pony_test"
 use "time"
 use ask_package = "../../ask"
 
+class iso _TestAskInlineCallbackMutatesCallerCache is UnitTest
+  fun name(): String => "ask inline callback mutates caller-owned cache"
+
+  fun apply(h: TestHelper) =>
+    h.long_test(2_000_000_000)
+    h.expect_action("ask callback updated caller cache")
+    _AskInlineCacheClient(h).request(
+      _AskSuccessServer(73, "late failure"))
+
+class iso _TestAskMultipleTypedClientsRouteByIdentity is UnitTest
+  fun name(): String => "ask routes colliding IDs to the matching typed client"
+
+  fun apply(h: TestHelper) =>
+    h.long_test(2_000_000_000)
+    h.expect_action("U64 Ask client received its reply")
+    h.expect_action("USize Ask client received its reply")
+    _AskMultipleClient(h).request(
+      _AskSuccessServer(41, "late failure"), _AskSizeSuccessServer)
+
+class iso _TestAskRequestResponseRegistersOnlyOnce is UnitTest
+  fun name(): String => "ask request rejects a second response registration"
+
+  fun apply(h: TestHelper) =>
+    h.long_test(2_000_000_000)
+    h.expect_action("first ask response callback ran")
+    _AskDuplicateResponseClient(h).request(_AskSuccessServer(29, "late failure"))
+
 class iso _TestAskReplySuccessWins is UnitTest
   fun name(): String => "ask client handles only the first server reply"
 
@@ -40,6 +67,78 @@ class iso _TestAskTimeout is UnitTest
     let caller = _AskTimeoutClient(h, "ask timed out")
     caller.request(_AskSilentServer, Timers, 1_000_000)
 
+class iso _TestAskRejectsUnknownOutcome is UnitTest
+  fun name(): String => "ask client rejects an unknown outcome and releases its callback"
+
+  fun apply(h: TestHelper) =>
+    h.expect_action("unknown ask outcome rejected")
+    _AskInvalidOutcomeClient(h).dispatch_invalid_outcome()
+
+class iso _TestAskRejectsUnregisteredClient is UnitTest
+  fun name(): String => "ask router rejects a client registered with another router"
+
+  fun apply(h: TestHelper) =>
+    h.expect_action("unregistered ask client rejected")
+    _AskInvalidOutcomeClient(h).dispatch_unregistered_client()
+
+class val _AskUnknownOutcome is ask_package.AskOutcomeValue
+  new val create() => None
+
+actor _AskInvalidOutcomeClient is ask_package.AskCaller
+  let _h: TestHelper
+  let _router: ask_package.AskRouter
+  let _wrong_router: ask_package.AskRouter
+  let _asks: ask_package.AskClient[U64, String val]
+
+  new create(h: TestHelper) =>
+    _h = h
+    _router = ask_package.AskRouter(this)
+    _wrong_router = ask_package.AskRouter(this)
+    _asks = ask_package.AskClient[U64, String val](_wrong_router)
+
+  fun ref _ask_router(): ask_package.AskRouter => _router
+
+  be dispatch_invalid_outcome() =>
+    let h = _h
+    _asks.request(
+      {(reply_to: ask_package.AskReplyTo[U64, String val] tag,
+        id: ask_package.AskId): None =>
+        None
+      })
+      .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
+        h.fail("unknown ask outcome invoked the typed callback")
+      })
+    match _asks.dispatch_outcome(0, _AskUnknownOutcome)
+    | ask_package.AskOutcomeUnrecognized => None
+    | let _: ask_package.AskDispatchResult =>
+      h.fail("unknown ask outcome was not reported")
+    end
+    h.assert_eq[USize](0, _asks.pending_callbacks())
+    h.complete_action("unknown ask outcome rejected")
+
+  be dispatch_unregistered_client() =>
+    let h = _h
+    _asks.request(
+      {(reply_to: ask_package.AskReplyTo[U64, String val] tag,
+        id: ask_package.AskId): None =>
+        None
+      })
+      .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
+        h.complete_action("unregistered ask client rejected")
+      })
+    match _router.dispatch(_asks, 0, ask_package.AskTimedOut)
+    | ask_package.AskClientNotRegistered => None
+    | let _: ask_package.AskDispatchResult =>
+      h.fail("router accepted a client registered with another router")
+    end
+    h.assert_eq[USize](1, _asks.pending_callbacks())
+    match _wrong_router.dispatch(_asks, 0, ask_package.AskTimedOut)
+    | ask_package.AskDispatched => None
+    | let _: ask_package.AskDispatchResult =>
+      h.fail("registered router did not dispatch the pending ask callback")
+    end
+    h.assert_eq[USize](0, _asks.pending_callbacks())
+
 class iso _PropertyAskRepliesMatchRequests
   is Property[Array[USize] val]
   fun name(): String => "ask/property/out-of-order replies reach the matching callbacks"
@@ -57,6 +156,136 @@ class iso _PropertyAskRepliesMatchRequests
     ph.expect_action("ask property complete")
     let caller = _AskPropertyClient(ph, expected)
     caller.request(_AskPropertyServer(expected.size()))
+
+actor _AskInlineCacheClient is ask_package.AskCaller
+  let _h: TestHelper
+  let _router: ask_package.AskRouter
+  let _asks: ask_package.AskClient[U64, String val]
+  var _cache: U64 = 0
+
+  new create(h: TestHelper) =>
+    _h = h
+    _router = ask_package.AskRouter(this)
+    _asks = ask_package.AskClient[U64, String val](_router)
+
+  fun ref _ask_router(): ask_package.AskRouter => _router
+
+  be request(server: _AskSuccessServer tag) =>
+    let h = _h
+    _asks.request(
+      {(reply_to: ask_package.AskReplyTo[U64, String val] tag,
+        id: ask_package.AskId): None =>
+        server.request(reply_to, id)
+      })
+      .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
+        match outcome
+        | let success: ask_package.AskSuccess[U64] =>
+          h.assert_eq[USize](0, _asks.pending_callbacks())
+          _cache = success.value
+          h.assert_eq[U64](73, _cache)
+          h.complete_action("ask callback updated caller cache")
+        | let _: ask_package.AskFailure[String val] =>
+          h.fail("ask returned failure instead of success")
+        | ask_package.AskTimedOut =>
+          h.fail("ask timed out instead of succeeding")
+        end
+      })
+
+actor _AskMultipleClient is ask_package.AskCaller
+  let _h: TestHelper
+  let _router: ask_package.AskRouter
+  let _u64_asks: ask_package.AskClient[U64, String val]
+  let _usize_asks: ask_package.AskClient[USize, String val]
+
+  new create(h: TestHelper) =>
+    _h = h
+    _router = ask_package.AskRouter(this)
+    _u64_asks = ask_package.AskClient[U64, String val](_router)
+    _usize_asks = ask_package.AskClient[USize, String val](_router)
+
+  fun ref _ask_router(): ask_package.AskRouter => _router
+
+  be request(u64_server: _AskSuccessServer tag, usize_server: _AskSizeSuccessServer tag) =>
+    let h = _h
+    _u64_asks.request(
+      {(reply_to: ask_package.AskReplyTo[U64, String val] tag,
+        id: ask_package.AskId): None =>
+        u64_server.request(reply_to, id)
+      })
+      .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
+        match outcome
+        | let success: ask_package.AskSuccess[U64] =>
+          h.assert_eq[U64](41, success.value)
+          h.complete_action("U64 Ask client received its reply")
+        | let _: ask_package.AskFailure[String val] =>
+          h.fail("U64 ask returned failure")
+        | ask_package.AskTimedOut =>
+          h.fail("U64 ask timed out")
+        end
+      })
+    _usize_asks.request(
+      {(reply_to: ask_package.AskReplyTo[USize, String val] tag,
+        id: ask_package.AskId): None =>
+        usize_server.request(reply_to, id)
+      })
+      .response({ref (outcome: ask_package.AskOutcome[USize, String val]): None =>
+        match outcome
+        | let success: ask_package.AskSuccess[USize] =>
+          h.assert_eq[USize](91, success.value)
+          h.complete_action("USize Ask client received its reply")
+        | let _: ask_package.AskFailure[String val] =>
+          h.fail("USize ask returned failure")
+        | ask_package.AskTimedOut =>
+          h.fail("USize ask timed out")
+        end
+      })
+
+actor _AskDuplicateResponseClient is ask_package.AskCaller
+  let _h: TestHelper
+  let _router: ask_package.AskRouter
+  let _asks: ask_package.AskClient[U64, String val]
+
+  new create(h: TestHelper) =>
+    _h = h
+    _router = ask_package.AskRouter(this)
+    _asks = ask_package.AskClient[U64, String val](_router)
+
+  fun ref _ask_router(): ask_package.AskRouter => _router
+
+  be request(server: _AskSuccessServer tag) =>
+    let h = _h
+    let request_builder = _asks.request(
+      {(reply_to: ask_package.AskReplyTo[U64, String val] tag,
+        id: ask_package.AskId): None =>
+        server.request(reply_to, id)
+      })
+    match request_builder.response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
+      match outcome
+      | let success: ask_package.AskSuccess[U64] =>
+        h.assert_eq[U64](29, success.value)
+        h.assert_eq[USize](0, _asks.pending_callbacks())
+        h.complete_action("first ask response callback ran")
+      | let _: ask_package.AskFailure[String val] =>
+        h.fail("first ask callback received failure")
+      | ask_package.AskTimedOut =>
+        h.fail("first ask callback timed out")
+      end
+    })
+    | ask_package.AskResponseRegistered => None
+    | ask_package.AskResponseAlreadyRegistered =>
+      h.fail("first ask response registration was rejected")
+    end
+    match request_builder.response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
+      h.fail("duplicate ask response callback ran")
+    })
+    | ask_package.AskResponseRegistered =>
+      h.fail("duplicate ask response registration was accepted")
+    | ask_package.AskResponseAlreadyRegistered => None
+    end
+
+actor _AskSizeSuccessServer
+  be request(reply_to: ask_package.AskReplyTo[USize, String val] tag, id: ask_package.AskId) =>
+    reply_to.reply(id, ask_package.AskSuccess[USize](91))
 
 actor _AskSuccessServer
   let _value: U64
@@ -140,17 +369,21 @@ actor _AskPropertyServer
       end
     end
 
-actor _AskSuccessClient
+actor _AskSuccessClient is ask_package.AskCaller
   let _h: TestHelper
   let _expected: U64
   let _action: String val
+  let _router: ask_package.AskRouter
   let _asks: ask_package.AskClient[U64, String val]
 
   new create(h: TestHelper, expected: U64, action: String val) =>
     _h = h
     _expected = expected
     _action = action
-    _asks = ask_package.AskClient[U64, String val]
+    _router = ask_package.AskRouter(this)
+    _asks = ask_package.AskClient[U64, String val](_router)
+
+  fun ref _ask_router(): ask_package.AskRouter => _router
 
   be request(server: _AskSuccessServer tag) =>
     let h = _h
@@ -161,7 +394,7 @@ actor _AskSuccessClient
         id: ask_package.AskId): None =>
         server.request(reply_to, id)
       })
-      .response({(outcome: ask_package.AskOutcome[U64, String val]): None =>
+      .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
         match outcome
         | let success: ask_package.AskSuccess[U64] =>
           h.assert_eq[U64](expected, success.value)
@@ -187,7 +420,7 @@ actor _AskSuccessClient
         server.request(reply_to, id)
       })
       .timeout(timers, timeout_ns)
-      .response({(outcome: ask_package.AskOutcome[U64, String val]): None =>
+      .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
         match outcome
         | let success: ask_package.AskSuccess[U64] =>
           h.assert_eq[U64](expected, success.value)
@@ -199,17 +432,21 @@ actor _AskSuccessClient
         end
       })
 
-actor _AskFailureClient
+actor _AskFailureClient is ask_package.AskCaller
   let _h: TestHelper
   let _expected: String val
   let _action: String val
+  let _router: ask_package.AskRouter
   let _asks: ask_package.AskClient[U64, String val]
 
   new create(h: TestHelper, expected: String val, action: String val) =>
     _h = h
     _expected = expected
     _action = action
-    _asks = ask_package.AskClient[U64, String val]
+    _router = ask_package.AskRouter(this)
+    _asks = ask_package.AskClient[U64, String val](_router)
+
+  fun ref _ask_router(): ask_package.AskRouter => _router
 
   be request(server: _AskFailureServer tag) =>
     let h = _h
@@ -220,9 +457,10 @@ actor _AskFailureClient
         id: ask_package.AskId): None =>
         server.request(reply_to, id)
       })
-      .response({(outcome: ask_package.AskOutcome[U64, String val]): None =>
+      .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
         match outcome
         | let failure: ask_package.AskFailure[String val] =>
+          h.assert_eq[USize](0, _asks.pending_callbacks())
           h.assert_eq[String val](expected, failure.reason)
           h.complete_action(action)
         | let _: ask_package.AskSuccess[U64] =>
@@ -232,15 +470,19 @@ actor _AskFailureClient
         end
       })
 
-actor _AskTimeoutClient
+actor _AskTimeoutClient is ask_package.AskCaller
   let _h: TestHelper
   let _action: String val
+  let _router: ask_package.AskRouter
   let _asks: ask_package.AskClient[U64, String val]
 
   new create(h: TestHelper, action: String val) =>
     _h = h
     _action = action
-    _asks = ask_package.AskClient[U64, String val]
+    _router = ask_package.AskRouter(this)
+    _asks = ask_package.AskClient[U64, String val](_router)
+
+  fun ref _ask_router(): ask_package.AskRouter => _router
 
   be request(server: _AskSilentServer tag, timers: Timers, timeout_ns: U64) =>
     let h = _h
@@ -251,9 +493,11 @@ actor _AskTimeoutClient
         server.request(reply_to, id)
       })
       .timeout(timers, timeout_ns)
-      .response({(outcome: ask_package.AskOutcome[U64, String val]): None =>
+      .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
         match outcome
-        | ask_package.AskTimedOut => h.complete_action(action)
+        | ask_package.AskTimedOut =>
+          h.assert_eq[USize](0, _asks.pending_callbacks())
+          h.complete_action(action)
         | let _: ask_package.AskSuccess[U64] =>
           h.fail("ask succeeded instead of timing out")
         | let _: ask_package.AskFailure[String val] =>
@@ -261,42 +505,39 @@ actor _AskTimeoutClient
         end
       })
 
-actor _AskPropertyClient
+actor _AskPropertyClient is ask_package.AskCaller
   let _ph: PropertyHelper
   let _expected: Array[USize] val
+  let _router: ask_package.AskRouter
   let _asks: ask_package.AskClient[USize, String val]
-  var _remaining: USize
 
   new create(ph: PropertyHelper, expected: Array[USize] val) =>
     _ph = ph
     _expected = expected
-    _asks = ask_package.AskClient[USize, String val]
-    _remaining = expected.size()
+    _router = ask_package.AskRouter(this)
+    _asks = ask_package.AskClient[USize, String val](_router)
+
+  fun ref _ask_router(): ask_package.AskRouter => _router
 
   be request(server: _AskPropertyServer tag) =>
     let ph = _ph
-    let owner: _AskPropertyClient tag = this
     for expected in _expected.values() do
       _asks.request(
         {(reply_to: ask_package.AskReplyTo[USize, String val] tag,
           id: ask_package.AskId): None =>
           server.request(reply_to, id, expected)
         })
-        .response({(outcome: ask_package.AskOutcome[USize, String val]): None =>
+        .response({ref (outcome: ask_package.AskOutcome[USize, String val]): None =>
           match outcome
           | let success: ask_package.AskSuccess[USize] =>
             ph.assert_eq[USize](expected, success.value)
-            owner.received()
+            if _asks.pending_callbacks() == 0 then
+              ph.complete_action("ask property complete")
+            end
           | let _: ask_package.AskFailure[String val] =>
             ph.fail("ask property received a late failure")
           | ask_package.AskTimedOut =>
             ph.fail("ask property timed out")
           end
         })
-    end
-
-  be received() =>
-    _remaining = _remaining - 1
-    if _remaining == 0 then
-      _ph.complete_action("ask property complete")
     end

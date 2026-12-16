@@ -10,7 +10,53 @@ This repository has a bounded FIFO work `Channel`, a fire-and-forget `Broadcast`
 
 ## Local coordination patterns
 
-**Ask/reply** is a common actor pattern in CML and Erlang. `AskClient[A, E]` builds each request as a send closure followed by the caller's `.response(callback)`, keeping the request and its response handling together without requiring the caller to implement a response interface. The send closure receives a per-request `AskReplyTo[A, E]` capability and `AskId`; the server replies through that capability and echoes the ID, without receiving the caller actor. Calling `.timeout(timers, duration)` on the builder adds a timer to the same reply endpoint. The first matching reply or timeout processed wins; later, duplicate, or mismatched-ID replies are ignored. Outcomes are typed success, failure, or timeout. The callback runs on the per-request reply actor and may capture sendable values and actor tags; Pony's capability rules do not let it mutate the caller actor's fields directly. A timeout does not cancel server work. This is local request/reply tracking, not distributed request tracking. See [CML](https://www.cs.cmu.edu/~crary/819-f09/Reg98.pdf), [Hopac's query/reply operations](https://hopac.github.io/Hopac/Hopac.html), and Erlang's [`gen_server`](https://www.erlang.org/doc/apps/stdlib/gen_server.html).
+**Ask/reply** is a common actor pattern in CML and Erlang. The API keeps a request and its response handling together: `AskClient[A, E].request(send).response(callback)`. The send closure receives a per-request `AskReplyTo[A, E]` capability and `AskId`; the server replies through that capability and echoes the ID. Calling `.timeout(timers, duration)` adds a timer, and outcomes are typed success, failure, or timeout. The response callback is a mutable `ref` closure held by the caller, so it can update caller-owned state without a server-specific caller contract or a response behavior for every request. This is local request/reply tracking, not distributed request tracking. See [CML](https://www.cs.cmu.edu/~crary/819-f09/Reg98.pdf), [Hopac's query/reply operations](https://hopac.github.io/Hopac/Hopac.html), and Erlang's [`gen_server`](https://www.erlang.org/doc/apps/stdlib/gen_server.html).
+
+### Ask actors and state ownership
+
+Each request involves three application actors: the caller, the server, and one `_AskPending` actor. The shared `Timers` service is also an actor. The caller owns its cache, one `AskRouter`, and one or more `AskClient` objects. The server owns authoritative state. `_AskPending` owns the request's reply/timeout race and completion state, but not the response callback.
+
+`AskRouter`, `AskClient`, and `AskRequest` are ordinary objects used from caller behaviors. The router captures the caller's `AskDispatch` tag and retains registered client references. Each `AskClient` registers with the router, captures its owner tag, allocates request IDs, and keeps a local map from IDs to mutable `ref` callbacks. `AskRequest` holds its client, send closure, ID, and optional timeout. `.response(callback)` registers the callback locally; the callback never crosses an actor boundary. The server receives only the request-scoped reply capability and ID.
+
+The library-provided `AskCaller` trait supplies a generic `dispatch(client, id, outcome)` behavior. It uses the caller's `_ask_router()` accessor to find the client by identity; that client's matching callback is removed and invoked on the caller actor. This allows different typed Ask clients to share a caller while keeping their callbacks local. A temporary compile-and-run probe validated caller-field mutation with the generic `AskOutcome[A, E]` bounds; the implementation tests cover heterogeneous clients with colliding IDs.
+
+Each caller actor opts into `AskCaller`, owns one router, and returns that router from `_ask_router()`. Every client owned by that actor must be constructed with the same router. Pony traits cannot own the router field, so this is a small shared setup requirement, not a caller-defined behavior for each request or server. Passing a client a different router is a configuration error: dispatch logs the mismatch, but the callback remains in the client registry because the caller's router cannot reach it. Router entries retain client references for the router's lifetime, so clients are intended to be long-lived actor fields.
+
+The callback registry is safe to keep local because callbacks are `ref` closures and are invoked only by a behavior on the owning caller actor. `_AskPending` sends the client identity tag, ID, and shareable outcome to the caller; it never stores the mutable callback. The caller's behavior removes the callback before invoking it. An unanswered request without a timeout retains its callback. Calling `.response()` more than once returns `AskResponseAlreadyRegistered`; the first registration is preserved and no second request is sent.
+
+`_AskTimeoutNotify` is an `iso` timer callback object, not an actor. The timer notifies `_AskPending`; the pending actor decides which outcome wins and dispatches it to the caller.
+
+![Ask actors, objects, and owned state](diagrams/ask-components.png)
+
+### Ask message order
+
+1. The caller creates one `AskRouter` with its `AskDispatch` tag and returns it from `_ask_router()`. Each `AskClient` registers with that router.
+2. `AskClient.request(send)` allocates an ID and returns an `AskRequest`; the caller may configure `.timeout(timers, duration)`.
+3. `.response(callback)` stores the mutable callback in that client under the ID, then creates `_AskPending` with the owner tag, client identity, ID, and timeout.
+4. The send closure sends the server a request containing `_AskPending`'s reply capability and the ID.
+5. The server replies with `reply(id, outcome)`. A timer can send `AskTimedOut` to the same pending actor.
+6. `_AskPending` accepts the first matching reply or timeout, marks the request complete, cancels its timer, and sends the client identity, ID, and outcome to the caller's `AskDispatch` behavior.
+7. The caller's router finds the client, which removes and invokes the callback on the caller actor. The callback can update the caller's cache directly. Late or duplicate replies are ignored. A timeout does not cancel server work.
+
+![Ask request and response message order](diagrams/ask-message-flow.png)
+
+### Caller-owned cache updates
+
+For an Orleans-style refresh, the caller actor owns the cache and the server actor owns authoritative state. `AskClient` retains the callback locally; `_AskPending` receives only its own reply/timeout state and the caller/client routing tags. On completion, the `AskCaller` behavior routes the result through `AskRouter`, then invokes the local callback while the caller actor is processing a message. The callback can directly update the cache.
+
+The current implementation uses this design. `AskResponse` is a `ref` closure stored in the caller-local client map. The trait-provided behavior, router, and client identity keep that closure on the caller actor while delivering only a shareable outcome across actors. The direct cache-update test and the heterogeneous-client routing test cover these properties.
+
+A Pony actor tag alone does not run arbitrary code. The working path combines an explicit trait-provided behavior on the caller actor with a callback that remains local until that behavior invokes it.
+
+![Ask callback and caller-owned cache flow](diagrams/ask-cache-flow.png)
+
+### Reply and timeout race
+
+Replies and timeout notifications use the same `_AskPending` actor. Whichever matching message it processes first completes the request, cancels the timer, and sends one client identity, ID, and outcome to the caller. The router selects the client, which removes and invokes the matching callback. Late or duplicate replies are ignored; server work is not canceled by a timeout.
+
+The built-in `Promise` remains suitable for delivering a one-shot result. It is not automatically equivalent to this design: Ask also retains a mutable callback locally and invokes it in the caller actor's context. A Promise-based implementation would need to preserve that callback ownership and dispatch behavior.
+
+![Ask reply and timeout race](diagrams/ask-timeout-race.png)
 
 A **set-once value** (IVar) is a promise fulfilled once and read by one or more consumers. Pony's promise is the closest standard facility. A **single-slot cell** (MVar) adds empty/full state and take/read behavior; it is not the same as a promise, since a slot can be emptied and reused. Pony has no direct MVar coordination type in the standard library; this repository provides one as an actor with asynchronous put/take/read replies.
 

@@ -8,9 +8,14 @@ actor Main is TestList
     None
 
   fun tag tests(test: PonyTest) =>
+    test(_TestAskInlineCallbackMutatesCallerCache)
+    test(_TestAskMultipleTypedClientsRouteByIdentity)
+    test(_TestAskRequestResponseRegistersOnlyOnce)
     test(_TestAskReplySuccessWins)
     test(_TestAskReplyFailure)
     test(_TestAskReplyWinsBeforeTimeout)
     test(_TestAskTimeout)
+    test(_TestAskRejectsUnknownOutcome)
+    test(_TestAskRejectsUnregisteredClient)
 
     test.property(_PropertyAskRepliesMatchRequests)
