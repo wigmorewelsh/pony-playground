@@ -1,6 +1,6 @@
 use "pony_test"
 
-actor \nodoc\ Main is TestList
+actor Main is TestList
   new create(env: Env) =>
     PonyTest(env, this)
 
@@ -16,7 +16,3 @@ actor \nodoc\ Main is TestList
     test(_TestChannelInvalidBatchSize)
     test(_TestChannelStressDeliversEachItemExactlyOnce)
     test.property(_PropertyChannelCapacityAndBatching)
-    test(_TestBoundedRingBufferCapacity)
-    test(_TestBoundedRingBufferFIFO)
-    test(_TestBoundedRingBufferWraparound)
-    test.property(_PropertyBoundedRingBufferMatchesQueue)

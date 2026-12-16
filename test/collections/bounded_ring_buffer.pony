@@ -1,5 +1,5 @@
 use "pony_test"
-use bounded_ring_buffer = "../collections"
+use bounded_ring_buffer = "../../collections"
 
 class iso _TestBoundedRingBufferCapacity is UnitTest
   fun name(): String => "bounded ring buffer rejects pushes while full"

@@ -1,6 +1,6 @@
 use "pony_test"
 use "promises"
-use channel_package = "../channel"
+use channel_package = "../../channel"
 
 class iso _PropertyChannelCapacityAndBatching
   is Property[(USize, USize, Array[USize] val)]

@@ -1,6 +1,6 @@
 use "pony_test"
 use "promises"
-use channel_package = "../channel"
+use channel_package = "../../channel"
 
 class iso _TestChannelFIFO is UnitTest
   fun name(): String => "channel fifo batch delivery"

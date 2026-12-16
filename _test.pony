@@ -1,5 +1,6 @@
 use "pony_test"
-use test_package = "test"
+use channel_tests = "test/channel"
+use collection_tests = "test/collections"
 
 actor Main is TestList
   new create(env: Env) =>
@@ -9,4 +10,5 @@ actor Main is TestList
     None
 
   fun tag tests(test: PonyTest) =>
-    test_package.Main.make().tests(test)
+    channel_tests.Main.make().tests(test)
+    collection_tests.Main.make().tests(test)
