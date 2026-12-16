@@ -2,6 +2,8 @@ use "pony_test"
 use channel_tests = "test/channel"
 use collection_tests = "test/collections"
 use broadcast_tests = "test/broadcast"
+use ivar_tests = "test/ivar"
+use mvar_tests = "test/mvar"
 
 actor Main is TestList
   new create(env: Env) =>
@@ -14,3 +16,5 @@ actor Main is TestList
     channel_tests.Main.make().tests(test)
     collection_tests.Main.make().tests(test)
     broadcast_tests.Main.make().tests(test)
+    ivar_tests.Main.make().tests(test)
+    mvar_tests.Main.make().tests(test)
