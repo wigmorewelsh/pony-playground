@@ -67,6 +67,14 @@ class iso _TestAskTimeout is UnitTest
     let caller = _AskTimeoutClient(h, "ask timed out")
     caller.request(_AskSilentServer, Timers, 1_000_000)
 
+class iso _TestAskLateReplyAfterTimeout is UnitTest
+  fun name(): String => "ask ignores a server reply after timeout"
+
+  fun apply(h: TestHelper) =>
+    h.long_test(2_000_000_000)
+    h.expect_action("late ask reply ignored")
+    _AskLateReplyClient(h).request(_AskLateReplyServer)
+
 class iso _TestAskRejectsUnknownOutcome is UnitTest
   fun name(): String => "ask client rejects an unknown outcome and releases its callback"
 
@@ -324,6 +332,33 @@ actor _AskSilentServer
   =>
     None
 
+actor _AskLateReplyServer
+  var _reply_to: (ask_package.AskReplyTo[U64, String val] tag | None) = None
+  var _id: ask_package.AskId = 0
+  var _caller: (_AskLateReplyClient tag | None) = None
+
+  be request(
+    reply_to: ask_package.AskReplyTo[U64, String val] tag,
+    id: ask_package.AskId,
+    caller: _AskLateReplyClient tag)
+  =>
+    _reply_to = reply_to
+    _id = id
+    _caller = caller
+
+  be reply_late() =>
+    match _reply_to
+    | let reply_to: ask_package.AskReplyTo[U64, String val] tag =>
+      reply_to.reply(_id, ask_package.AskSuccess[U64](42))
+      reply_to.reply(
+        _id, ask_package.AskFailure[String val]("duplicate late reply"))
+      match _caller
+      | let caller: _AskLateReplyClient tag => caller.late_reply_sent()
+      | None => None
+      end
+    | None => None
+    end
+
 class val _AskPropertyRequest
   let reply_to: ask_package.AskReplyTo[USize, String val] tag
   let id: ask_package.AskId
@@ -414,12 +449,12 @@ actor _AskSuccessClient is ask_package.AskCaller
     let h = _h
     let expected = _expected
     let action = _action
-    _asks.request(
+    _asks.with_policy(
+      ask_package.AskTimeout(timers, timeout_ns)).request(
       {(reply_to: ask_package.AskReplyTo[U64, String val] tag,
         id: ask_package.AskId): None =>
         server.request(reply_to, id)
       })
-      .timeout(timers, timeout_ns)
       .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
         match outcome
         | let success: ask_package.AskSuccess[U64] =>
@@ -487,12 +522,12 @@ actor _AskTimeoutClient is ask_package.AskCaller
   be request(server: _AskSilentServer tag, timers: Timers, timeout_ns: U64) =>
     let h = _h
     let action = _action
-    _asks.request(
+    _asks.with_policy(ask_package.AskTimeout(timers, timeout_ns))
+      .request(
       {(reply_to: ask_package.AskReplyTo[U64, String val] tag,
         id: ask_package.AskId): None =>
         server.request(reply_to, id)
       })
-      .timeout(timers, timeout_ns)
       .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
         match outcome
         | ask_package.AskTimedOut =>
@@ -504,6 +539,47 @@ actor _AskTimeoutClient is ask_package.AskCaller
           h.fail("ask failed instead of timing out")
         end
       })
+
+actor _AskLateReplyClient is ask_package.AskCaller
+  let _h: TestHelper
+  let _router: ask_package.AskRouter
+  let _asks: ask_package.AskClient[U64, String val]
+  var _callback_count: USize = 0
+
+  new create(h: TestHelper) =>
+    _h = h
+    _router = ask_package.AskRouter(this)
+    _asks = ask_package.AskClient[U64, String val](_router)
+
+  fun ref _ask_router(): ask_package.AskRouter => _router
+
+
+  be request(server: _AskLateReplyServer tag) =>
+    let h = _h
+    let caller: _AskLateReplyClient tag = this
+    let server_tag: _AskLateReplyServer tag = server
+    _asks.with_policy(ask_package.AskTimeout(Timers, 1_000_000))
+      .request(
+      {(reply_to: ask_package.AskReplyTo[U64, String val] tag,
+        id: ask_package.AskId): None =>
+        server.request(reply_to, id, caller)
+      })
+      .response({ref (outcome: ask_package.AskOutcome[U64, String val]): None =>
+        _callback_count = _callback_count + 1
+        h.assert_eq[USize](1, _callback_count)
+        h.assert_eq[USize](0, _asks.pending_callbacks())
+        match outcome
+        | ask_package.AskTimedOut => server_tag.reply_late()
+        | let _: ask_package.AskSuccess[U64] =>
+          h.fail("ask received a success instead of timing out")
+        | let _: ask_package.AskFailure[String val] =>
+          h.fail("ask received a failure instead of timing out")
+        end
+      })
+
+  be late_reply_sent() =>
+    _h.assert_eq[USize](0, _asks.pending_callbacks())
+    _h.complete_action("late ask reply ignored")
 
 actor _AskPropertyClient is ask_package.AskCaller
   let _ph: PropertyHelper

@@ -15,6 +15,7 @@ actor Main is TestList
     test(_TestAskReplyFailure)
     test(_TestAskReplyWinsBeforeTimeout)
     test(_TestAskTimeout)
+    test(_TestAskLateReplyAfterTimeout)
     test(_TestAskRejectsUnknownOutcome)
     test(_TestAskRejectsUnregisteredClient)
 
