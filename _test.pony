@@ -8,6 +8,7 @@ use ask_tests = "test/ask"
 use latch_tests = "test/latch"
 use semaphore_tests = "test/semaphore"
 use barrier_tests = "test/barrier"
+use blackboard_tests = "test/blackboard"
 
 actor Main is TestList
   new create(env: Env) =>
@@ -26,3 +27,4 @@ actor Main is TestList
     latch_tests.Main.make().tests(test)
     semaphore_tests.Main.make().tests(test)
     barrier_tests.Main.make().tests(test)
+    blackboard_tests.Main.make().tests(test)
